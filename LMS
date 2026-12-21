@@ -1,0 +1,958 @@
+"""
+==========================================================
+ LIBRARY MANAGEMENT SYSTEM  (Python + Tkinter + SQLite)
+==========================================================
+Run:  python library_management_system.py
+
+Default Admin Login:
+    Username : admin
+    Password : admin123
+
+Students register themselves from the Login screen
+(Name, Student ID, Roll No, Date of Birth, Standard,
+ Username, Password).
+==========================================================
+"""
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+import sqlite3
+import hashlib
+from datetime import datetime, timedelta
+
+DB_NAME = "library.db"
+
+# ----------------------------------------------------------------------
+#  COLOR THEME
+# ----------------------------------------------------------------------
+BG_MAIN     = "#0f172a"
+BG_CARD     = "#1e293b"
+BG_LIGHT    = "#f1f5f9"
+ACCENT      = "#2563eb"
+ACCENT_DARK = "#1d4ed8"
+SUCCESS     = "#16a34a"
+DANGER      = "#dc2626"
+TEXT_LIGHT  = "#f8fafc"
+TEXT_MUTED  = "#94a3b8"
+
+FONT_TITLE  = ("Segoe UI", 22, "bold")
+FONT_SUB    = ("Segoe UI", 11)
+FONT_LABEL  = ("Segoe UI", 10, "bold")
+FONT_ENTRY  = ("Segoe UI", 10)
+FONT_BTN    = ("Segoe UI", 10, "bold")
+
+
+# ----------------------------------------------------------------------
+#  DATABASE LAYER
+# ----------------------------------------------------------------------
+def get_conn():
+    conn = sqlite3.connect(DB_NAME)
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def hash_pw(password: str) -> str:
+    return hashlib.sha256(password.encode()).hexdigest()
+
+
+def init_db():
+    conn = get_conn()
+    cur = conn.cursor()
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            username TEXT PRIMARY KEY,
+            password TEXT NOT NULL,
+            role     TEXT NOT NULL CHECK(role IN ('admin','student'))
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS students (
+            student_id TEXT PRIMARY KEY,
+            name       TEXT NOT NULL,
+            roll_no    TEXT NOT NULL,
+            dob        TEXT NOT NULL,
+            standard   TEXT NOT NULL,
+            username   TEXT NOT NULL,
+            FOREIGN KEY (username) REFERENCES users(username)
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS books (
+            book_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+            title     TEXT NOT NULL,
+            author    TEXT NOT NULL,
+            category  TEXT,
+            total_copies     INTEGER NOT NULL,
+            available_copies INTEGER NOT NULL
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS issued_books (
+            issue_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id  TEXT NOT NULL,
+            book_id     INTEGER NOT NULL,
+            issue_date  TEXT NOT NULL,
+            due_date    TEXT NOT NULL,
+            return_date TEXT,
+            status      TEXT NOT NULL DEFAULT 'Issued',
+            FOREIGN KEY (student_id) REFERENCES students(student_id),
+            FOREIGN KEY (book_id) REFERENCES books(book_id)
+        )
+    """)
+
+    # Seed default admin
+    cur.execute("SELECT 1 FROM users WHERE username='admin'")
+    if not cur.fetchone():
+        cur.execute("INSERT INTO users (username, password, role) VALUES (?,?,?)",
+                    ("admin", hash_pw("admin123"), "admin"))
+
+    # Seed a few sample books if table empty
+    cur.execute("SELECT COUNT(*) FROM books")
+    if cur.fetchone()[0] == 0:
+        sample_books = [
+            ("Introduction to Python", "Guido Team", "Computer Science", 5, 5),
+            ("A Brief History of Time", "Stephen Hawking", "Science", 3, 3),
+            ("Wings of Fire", "A.P.J. Abdul Kalam", "Biography", 4, 4),
+            ("The Alchemist", "Paulo Coelho", "Fiction", 6, 6),
+            ("NCERT Mathematics Class 10", "NCERT", "Textbook", 10, 10),
+        ]
+        cur.executemany(
+            "INSERT INTO books (title, author, category, total_copies, available_copies) VALUES (?,?,?,?,?)",
+            sample_books
+        )
+
+    conn.commit()
+    conn.close()
+
+
+# ----------------------------------------------------------------------
+#  REUSABLE WIDGET HELPERS
+# ----------------------------------------------------------------------
+def styled_entry(parent, show=None):
+    e = tk.Entry(parent, font=FONT_ENTRY, bg="white", fg="#111827",
+                 relief="flat", highlightthickness=1,
+                 highlightbackground="#cbd5e1", highlightcolor=ACCENT,
+                 show=show if show else "")
+    return e
+
+
+def styled_button(parent, text, command, bg=ACCENT, fg="white", width=18):
+    b = tk.Button(parent, text=text, command=command, bg=bg, fg=fg,
+                  font=FONT_BTN, relief="flat", cursor="hand2",
+                  activebackground=ACCENT_DARK, activeforeground="white",
+                  width=width, pady=6)
+    return b
+
+
+def make_treeview(parent, columns, headings, widths):
+    style = ttk.Style()
+    style.configure("Custom.Treeview", rowheight=26, font=("Segoe UI", 9))
+    style.configure("Custom.Treeview.Heading", font=("Segoe UI", 9, "bold"))
+
+    tree = ttk.Treeview(parent, columns=columns, show="headings",
+                         style="Custom.Treeview")
+    for col, head, w in zip(columns, headings, widths):
+        tree.heading(col, text=head)
+        tree.column(col, width=w, anchor="center")
+    return tree
+
+
+# ----------------------------------------------------------------------
+#  MAIN APPLICATION
+# ----------------------------------------------------------------------
+class LibraryApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Library Management System")
+        self.geometry("1000x650")
+        self.minsize(900, 600)
+        self.configure(bg=BG_MAIN)
+
+        self.current_user = None   # username
+        self.current_role = None   # 'admin' / 'student'
+        self.current_student = None  # dict of student info
+
+        self.container = tk.Frame(self, bg=BG_MAIN)
+        self.container.pack(fill="both", expand=True)
+
+        self.show_login()
+
+    # ---------- navigation helpers ----------
+    def clear_container(self):
+        for widget in self.container.winfo_children():
+            widget.destroy()
+
+    def show_login(self):
+        self.current_user = None
+        self.current_role = None
+        self.current_student = None
+        self.clear_container()
+        LoginPage(self.container, self)
+
+    def show_register(self):
+        self.clear_container()
+        RegisterPage(self.container, self)
+
+    def show_admin_dashboard(self):
+        self.clear_container()
+        AdminDashboard(self.container, self)
+
+    def show_student_dashboard(self):
+        self.clear_container()
+        StudentDashboard(self.container, self)
+
+
+# ----------------------------------------------------------------------
+#  LOGIN PAGE
+# ----------------------------------------------------------------------
+class LoginPage(tk.Frame):
+    def __init__(self, parent, app: LibraryApp):
+        super().__init__(parent, bg=BG_MAIN)
+        self.app = app
+        self.pack(fill="both", expand=True)
+
+        wrapper = tk.Frame(self, bg=BG_MAIN)
+        wrapper.place(relx=0.5, rely=0.5, anchor="center")
+
+        card = tk.Frame(wrapper, bg=BG_CARD, padx=50, pady=40)
+        card.pack()
+
+        tk.Label(card, text="📚 Library Management System", font=FONT_TITLE,
+                 bg=BG_CARD, fg=TEXT_LIGHT).pack(pady=(0, 5))
+        tk.Label(card, text="Sign in to continue", font=FONT_SUB,
+                 bg=BG_CARD, fg=TEXT_MUTED).pack(pady=(0, 25))
+
+        tk.Label(card, text="Username", font=FONT_LABEL, bg=BG_CARD,
+                 fg=TEXT_LIGHT, anchor="w").pack(fill="x")
+        self.username_entry = styled_entry(card)
+        self.username_entry.pack(fill="x", pady=(2, 15), ipady=6)
+
+        tk.Label(card, text="Password", font=FONT_LABEL, bg=BG_CARD,
+                 fg=TEXT_LIGHT, anchor="w").pack(fill="x")
+        self.password_entry = styled_entry(card, show="*")
+        self.password_entry.pack(fill="x", pady=(2, 25), ipady=6)
+        self.password_entry.bind("<Return>", lambda e: self.login())
+
+        styled_button(card, "LOGIN", self.login, width=30).pack(pady=(0, 15))
+
+        bottom = tk.Frame(card, bg=BG_CARD)
+        bottom.pack()
+        tk.Label(bottom, text="New student?", font=FONT_SUB, bg=BG_CARD,
+                 fg=TEXT_MUTED).pack(side="left")
+        link = tk.Label(bottom, text=" Register here", font=("Segoe UI", 10, "bold underline"),
+                         bg=BG_CARD, fg="#60a5fa", cursor="hand2")
+        link.pack(side="left")
+        link.bind("<Button-1>", lambda e: self.app.show_register())
+
+        tk.Label(card, text="Admin demo login → admin / admin123",
+                 font=("Segoe UI", 8), bg=BG_CARD, fg=TEXT_MUTED).pack(pady=(20, 0))
+
+    def login(self):
+        username = self.username_entry.get().strip()
+        password = self.password_entry.get().strip()
+
+        if not username or not password:
+            messagebox.showwarning("Missing Info", "Please enter both username and password.")
+            return
+
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("SELECT password, role FROM users WHERE username=?", (username,))
+        row = cur.fetchone()
+
+        if not row or row[0] != hash_pw(password):
+            conn.close()
+            messagebox.showerror("Login Failed", "Invalid username or password.")
+            return
+
+        role = row[1]
+        self.app.current_user = username
+        self.app.current_role = role
+
+        if role == "admin":
+            conn.close()
+            messagebox.showinfo("Welcome", f"Welcome back, {username}!")
+            self.app.show_admin_dashboard()
+        else:
+            cur.execute("""SELECT student_id, name, roll_no, dob, standard, username
+                           FROM students WHERE username=?""", (username,))
+            srow = cur.fetchone()
+            conn.close()
+            if not srow:
+                messagebox.showerror("Error", "Student profile not found.")
+                return
+            self.app.current_student = {
+                "student_id": srow[0], "name": srow[1], "roll_no": srow[2],
+                "dob": srow[3], "standard": srow[4], "username": srow[5]
+            }
+            messagebox.showinfo("Welcome", f"Welcome, {srow[1]}!")
+            self.app.show_student_dashboard()
+
+
+# ----------------------------------------------------------------------
+#  REGISTER PAGE  (Student sign-up)
+# ----------------------------------------------------------------------
+def _ordinal(n):
+    if 10 <= n % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+class RegisterPage(tk.Frame):
+    STANDARDS = [f"{_ordinal(i)} Standard" for i in range(1, 13)] + ["UG", "PG"]
+
+    def __init__(self, parent, app: LibraryApp):
+        super().__init__(parent, bg=BG_MAIN)
+        self.app = app
+        self.pack(fill="both", expand=True)
+
+        canvas = tk.Canvas(self, bg=BG_MAIN, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(self, orient="vertical", command=canvas.yview)
+        scroll_frame = tk.Frame(canvas, bg=BG_MAIN)
+
+        window_id = canvas.create_window((0, 0), window=scroll_frame, anchor="n")
+
+        def on_scrollframe_configure(event):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def on_canvas_configure(event):
+            # Keep the registration card horizontally centered as the window resizes
+            canvas.coords(window_id, event.width / 2, 0)
+
+        scroll_frame.bind("<Configure>", on_scrollframe_configure)
+        canvas.bind("<Configure>", on_canvas_configure)
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        # Allow mouse-wheel scrolling over the form (Windows/macOS + Linux)
+        def on_mousewheel(event):
+            if not canvas.winfo_exists():
+                return
+            if event.num == 5 or event.delta < 0:
+                canvas.yview_scroll(1, "units")
+            elif event.num == 4 or event.delta > 0:
+                canvas.yview_scroll(-1, "units")
+
+        # Bind only while this page is visible; always unbind when it's destroyed
+        # so the callback never fires after the canvas is gone.
+        canvas.bind_all("<MouseWheel>", on_mousewheel)   # Windows / macOS
+        canvas.bind_all("<Button-4>", on_mousewheel)     # Linux scroll up
+        canvas.bind_all("<Button-5>", on_mousewheel)     # Linux scroll down
+
+        def cleanup_mousewheel(event):
+            app.unbind_all("<MouseWheel>")
+            app.unbind_all("<Button-4>")
+            app.unbind_all("<Button-5>")
+
+        self.bind("<Destroy>", cleanup_mousewheel)
+
+        wrapper = tk.Frame(scroll_frame, bg=BG_MAIN)
+        wrapper.pack(pady=40)
+
+        card = tk.Frame(wrapper, bg=BG_CARD, padx=50, pady=35)
+        card.pack()
+
+        tk.Label(card, text="🎓 Student Registration", font=FONT_TITLE,
+                 bg=BG_CARD, fg=TEXT_LIGHT).grid(row=0, column=0, columnspan=2, pady=(0, 20))
+
+        self.entries = {}
+        fields = [
+            ("Full Name", "name", None),
+            ("Student ID", "student_id", None),
+            ("Roll No.", "roll_no", None),
+            ("Date of Birth (DD-MM-YYYY)", "dob", None),
+        ]
+
+        r = 1
+        for label, key, _ in fields:
+            tk.Label(card, text=label, font=FONT_LABEL, bg=BG_CARD,
+                     fg=TEXT_LIGHT, anchor="w").grid(row=r, column=0, columnspan=2, sticky="w", pady=(8, 2))
+            r += 1
+            ent = styled_entry(card)
+            ent.grid(row=r, column=0, columnspan=2, sticky="ew", ipady=6)
+            self.entries[key] = ent
+            r += 1
+
+        # Standard dropdown
+        tk.Label(card, text="Standard / Class", font=FONT_LABEL, bg=BG_CARD,
+                 fg=TEXT_LIGHT, anchor="w").grid(row=r, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        r += 1
+        self.standard_var = tk.StringVar()
+        standard_box = ttk.Combobox(card, textvariable=self.standard_var,
+                                     values=self.STANDARDS, state="readonly", font=FONT_ENTRY)
+        standard_box.grid(row=r, column=0, columnspan=2, sticky="ew", ipady=3)
+        standard_box.current(0)
+        r += 1
+
+        # Username / Password
+        tk.Label(card, text="Choose Username", font=FONT_LABEL, bg=BG_CARD,
+                 fg=TEXT_LIGHT, anchor="w").grid(row=r, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        r += 1
+        self.username_entry = styled_entry(card)
+        self.username_entry.grid(row=r, column=0, columnspan=2, sticky="ew", ipady=6)
+        r += 1
+
+        tk.Label(card, text="Choose Password", font=FONT_LABEL, bg=BG_CARD,
+                 fg=TEXT_LIGHT, anchor="w").grid(row=r, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        r += 1
+        self.password_entry = styled_entry(card, show="*")
+        self.password_entry.grid(row=r, column=0, columnspan=2, sticky="ew", ipady=6)
+        r += 1
+
+        tk.Label(card, text="Confirm Password", font=FONT_LABEL, bg=BG_CARD,
+                 fg=TEXT_LIGHT, anchor="w").grid(row=r, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        r += 1
+        self.confirm_entry = styled_entry(card, show="*")
+        self.confirm_entry.grid(row=r, column=0, columnspan=2, sticky="ew", ipady=6)
+        r += 1
+
+        btn_frame = tk.Frame(card, bg=BG_CARD)
+        btn_frame.grid(row=r, column=0, columnspan=2, pady=(25, 5))
+        styled_button(btn_frame, "REGISTER", self.register, bg=SUCCESS, width=15).pack(side="left", padx=5)
+        styled_button(btn_frame, "BACK TO LOGIN", self.app.show_login, bg="#475569", width=15).pack(side="left", padx=5)
+
+    def register(self):
+        name = self.entries["name"].get().strip()
+        student_id = self.entries["student_id"].get().strip()
+        roll_no = self.entries["roll_no"].get().strip()
+        dob = self.entries["dob"].get().strip()
+        standard = self.standard_var.get().strip()
+        username = self.username_entry.get().strip()
+        password = self.password_entry.get().strip()
+        confirm = self.confirm_entry.get().strip()
+
+        if not all([name, student_id, roll_no, dob, standard, username, password, confirm]):
+            messagebox.showwarning("Missing Info", "Please fill in all fields.")
+            return
+
+        try:
+            datetime.strptime(dob, "%d-%m-%Y")
+        except ValueError:
+            messagebox.showerror("Invalid Date", "Date of Birth must be in DD-MM-YYYY format.")
+            return
+
+        if password != confirm:
+            messagebox.showerror("Password Mismatch", "Password and Confirm Password do not match.")
+            return
+
+        if len(password) < 4:
+            messagebox.showerror("Weak Password", "Password should be at least 4 characters.")
+            return
+
+        conn = get_conn()
+        cur = conn.cursor()
+
+        cur.execute("SELECT 1 FROM users WHERE username=?", (username,))
+        if cur.fetchone():
+            conn.close()
+            messagebox.showerror("Username Taken", "This username is already in use.")
+            return
+
+        cur.execute("SELECT 1 FROM students WHERE student_id=?", (student_id,))
+        if cur.fetchone():
+            conn.close()
+            messagebox.showerror("Duplicate Student ID", "A student with this Student ID already exists.")
+            return
+
+        try:
+            cur.execute("INSERT INTO users (username, password, role) VALUES (?,?,?)",
+                        (username, hash_pw(password), "student"))
+            cur.execute("""INSERT INTO students (student_id, name, roll_no, dob, standard, username)
+                           VALUES (?,?,?,?,?,?)""",
+                        (student_id, name, roll_no, dob, standard, username))
+            conn.commit()
+        except sqlite3.Error as e:
+            conn.rollback()
+            messagebox.showerror("Database Error", str(e))
+            return
+        finally:
+            conn.close()
+
+        messagebox.showinfo("Success", "Registration successful! Please log in.")
+        self.app.show_login()
+
+
+# ----------------------------------------------------------------------
+#  TOP BAR (shared header for dashboards)
+# ----------------------------------------------------------------------
+def build_topbar(parent, app: LibraryApp, title, subtitle):
+    bar = tk.Frame(parent, bg=BG_CARD, height=70)
+    bar.pack(fill="x", side="top")
+    bar.pack_propagate(False)
+
+    left = tk.Frame(bar, bg=BG_CARD)
+    left.pack(side="left", padx=25)
+    tk.Label(left, text=title, font=("Segoe UI", 16, "bold"), bg=BG_CARD, fg=TEXT_LIGHT).pack(anchor="w")
+    tk.Label(left, text=subtitle, font=("Segoe UI", 9), bg=BG_CARD, fg=TEXT_MUTED).pack(anchor="w")
+
+    right = tk.Frame(bar, bg=BG_CARD)
+    right.pack(side="right", padx=25)
+    styled_button(right, "LOGOUT", app.show_login, bg=DANGER, width=10).pack()
+
+    return bar
+
+
+# ----------------------------------------------------------------------
+#  ADMIN DASHBOARD
+# ----------------------------------------------------------------------
+class AdminDashboard(tk.Frame):
+    def __init__(self, parent, app: LibraryApp):
+        super().__init__(parent, bg=BG_LIGHT)
+        self.app = app
+        self.pack(fill="both", expand=True)
+
+        build_topbar(self, app, "Admin Dashboard",
+                     f"Logged in as {app.current_user}")
+
+        notebook = ttk.Notebook(self)
+        notebook.pack(fill="both", expand=True, padx=15, pady=15)
+
+        self.books_tab = tk.Frame(notebook, bg=BG_LIGHT)
+        self.students_tab = tk.Frame(notebook, bg=BG_LIGHT)
+        self.issue_tab = tk.Frame(notebook, bg=BG_LIGHT)
+        self.return_tab = tk.Frame(notebook, bg=BG_LIGHT)
+        self.report_tab = tk.Frame(notebook, bg=BG_LIGHT)
+
+        notebook.add(self.books_tab, text="  📖 Manage Books  ")
+        notebook.add(self.students_tab, text="  🎓 Students  ")
+        notebook.add(self.issue_tab, text="  📤 Issue Book  ")
+        notebook.add(self.return_tab, text="  📥 Return Book  ")
+        notebook.add(self.report_tab, text="  📊 Issued Records  ")
+
+        self.build_books_tab()
+        self.build_students_tab()
+        self.build_issue_tab()
+        self.build_return_tab()
+        self.build_report_tab()
+
+    # ---------------- BOOKS TAB ----------------
+    def build_books_tab(self):
+        frame = self.books_tab
+        form = tk.Frame(frame, bg=BG_LIGHT)
+        form.pack(fill="x", padx=15, pady=15)
+
+        labels = ["Title", "Author", "Category", "No. of Copies"]
+        self.book_entries = {}
+        for i, lab in enumerate(labels):
+            tk.Label(form, text=lab, font=FONT_LABEL, bg=BG_LIGHT).grid(row=0, column=i, sticky="w", padx=5)
+            ent = styled_entry(form)
+            ent.grid(row=1, column=i, padx=5, ipady=5, sticky="ew")
+            form.grid_columnconfigure(i, weight=1)
+            self.book_entries[lab] = ent
+
+        styled_button(form, "Add Book", self.add_book, bg=SUCCESS, width=12).grid(row=1, column=len(labels), padx=10)
+
+        tree_frame = tk.Frame(frame, bg=BG_LIGHT)
+        tree_frame.pack(fill="both", expand=True, padx=15, pady=(0, 15))
+
+        cols = ("id", "title", "author", "category", "total", "available")
+        heads = ("ID", "Title", "Author", "Category", "Total", "Available")
+        widths = (50, 220, 150, 120, 70, 80)
+        self.books_tree = make_treeview(tree_frame, cols, heads, widths)
+        self.books_tree.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.books_tree.yview)
+        sb.pack(side="right", fill="y")
+        self.books_tree.configure(yscrollcommand=sb.set)
+
+        btn_frame = tk.Frame(frame, bg=BG_LIGHT)
+        btn_frame.pack(fill="x", padx=15, pady=(0, 15))
+        styled_button(btn_frame, "Delete Selected Book", self.delete_book, bg=DANGER, width=20).pack(side="left")
+        styled_button(btn_frame, "Refresh", self.load_books, bg="#475569", width=12).pack(side="left", padx=10)
+
+        self.load_books()
+
+    def load_books(self):
+        for row in self.books_tree.get_children():
+            self.books_tree.delete(row)
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("SELECT book_id, title, author, category, total_copies, available_copies FROM books")
+        for row in cur.fetchall():
+            self.books_tree.insert("", "end", values=row)
+        conn.close()
+
+    def add_book(self):
+        title = self.book_entries["Title"].get().strip()
+        author = self.book_entries["Author"].get().strip()
+        category = self.book_entries["Category"].get().strip()
+        copies = self.book_entries["No. of Copies"].get().strip()
+
+        if not title or not author or not copies:
+            messagebox.showwarning("Missing Info", "Title, Author and Copies are required.")
+            return
+        if not copies.isdigit() or int(copies) <= 0:
+            messagebox.showerror("Invalid Input", "Number of copies must be a positive number.")
+            return
+
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("""INSERT INTO books (title, author, category, total_copies, available_copies)
+                       VALUES (?,?,?,?,?)""",
+                    (title, author, category, int(copies), int(copies)))
+        conn.commit()
+        conn.close()
+
+        for e in self.book_entries.values():
+            e.delete(0, tk.END)
+        self.load_books()
+        messagebox.showinfo("Success", "Book added successfully.")
+
+    def delete_book(self):
+        selected = self.books_tree.selection()
+        if not selected:
+            messagebox.showwarning("No Selection", "Please select a book to delete.")
+            return
+        book_id, title = self.books_tree.item(selected[0])["values"][0], self.books_tree.item(selected[0])["values"][1]
+
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("SELECT total_copies, available_copies FROM books WHERE book_id=?", (book_id,))
+        total, available = cur.fetchone()
+        if total != available:
+            conn.close()
+            messagebox.showerror("Cannot Delete", "Some copies of this book are currently issued.")
+            return
+
+        if not messagebox.askyesno("Confirm Delete", f"Delete '{title}' permanently?"):
+            conn.close()
+            return
+
+        cur.execute("DELETE FROM books WHERE book_id=?", (book_id,))
+        conn.commit()
+        conn.close()
+        self.load_books()
+        messagebox.showinfo("Deleted", "Book removed successfully.")
+
+    # ---------------- STUDENTS TAB ----------------
+    def build_students_tab(self):
+        frame = self.students_tab
+        tk.Label(frame, text="Registered Students", font=("Segoe UI", 13, "bold"),
+                 bg=BG_LIGHT).pack(anchor="w", padx=15, pady=(15, 5))
+
+        tree_frame = tk.Frame(frame, bg=BG_LIGHT)
+        tree_frame.pack(fill="both", expand=True, padx=15, pady=(0, 15))
+
+        cols = ("sid", "name", "roll", "dob", "standard", "username")
+        heads = ("Student ID", "Name", "Roll No.", "Date of Birth", "Standard", "Username")
+        widths = (100, 160, 90, 120, 110, 130)
+        self.students_tree = make_treeview(tree_frame, cols, heads, widths)
+        self.students_tree.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.students_tree.yview)
+        sb.pack(side="right", fill="y")
+        self.students_tree.configure(yscrollcommand=sb.set)
+
+        styled_button(frame, "Refresh", self.load_students, bg="#475569", width=12).pack(anchor="w", padx=15, pady=(0, 15))
+        self.load_students()
+
+    def load_students(self):
+        for row in self.students_tree.get_children():
+            self.students_tree.delete(row)
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("SELECT student_id, name, roll_no, dob, standard, username FROM students")
+        for row in cur.fetchall():
+            self.students_tree.insert("", "end", values=row)
+        conn.close()
+
+    # ---------------- ISSUE TAB ----------------
+    def build_issue_tab(self):
+        frame = self.issue_tab
+        form = tk.Frame(frame, bg=BG_LIGHT)
+        form.pack(fill="x", padx=15, pady=20)
+
+        tk.Label(form, text="Student ID", font=FONT_LABEL, bg=BG_LIGHT).grid(row=0, column=0, sticky="w", padx=5)
+        self.issue_sid = styled_entry(form)
+        self.issue_sid.grid(row=1, column=0, padx=5, ipady=5, sticky="ew")
+
+        tk.Label(form, text="Book ID", font=FONT_LABEL, bg=BG_LIGHT).grid(row=0, column=1, sticky="w", padx=5)
+        self.issue_bid = styled_entry(form)
+        self.issue_bid.grid(row=1, column=1, padx=5, ipady=5, sticky="ew")
+
+        tk.Label(form, text="Loan Period (days)", font=FONT_LABEL, bg=BG_LIGHT).grid(row=0, column=2, sticky="w", padx=5)
+        self.issue_days = styled_entry(form)
+        self.issue_days.insert(0, "14")
+        self.issue_days.grid(row=1, column=2, padx=5, ipady=5, sticky="ew")
+
+        for i in range(3):
+            form.grid_columnconfigure(i, weight=1)
+
+        styled_button(form, "Issue Book", self.issue_book, bg=SUCCESS, width=14).grid(row=1, column=3, padx=10)
+
+        tk.Label(frame, text="Tip: Check Book ID from the 'Manage Books' tab and Student ID from the 'Students' tab.",
+                 font=("Segoe UI", 9, "italic"), bg=BG_LIGHT, fg="#64748b").pack(anchor="w", padx=15)
+
+    def issue_book(self):
+        sid = self.issue_sid.get().strip()
+        bid = self.issue_bid.get().strip()
+        days = self.issue_days.get().strip()
+
+        if not sid or not bid or not days:
+            messagebox.showwarning("Missing Info", "Please fill Student ID, Book ID and Loan Period.")
+            return
+        if not bid.isdigit() or not days.isdigit():
+            messagebox.showerror("Invalid Input", "Book ID and Loan Period must be numeric.")
+            return
+
+        conn = get_conn()
+        cur = conn.cursor()
+
+        cur.execute("SELECT 1 FROM students WHERE student_id=?", (sid,))
+        if not cur.fetchone():
+            conn.close()
+            messagebox.showerror("Not Found", "No student found with this Student ID.")
+            return
+
+        cur.execute("SELECT available_copies FROM books WHERE book_id=?", (bid,))
+        row = cur.fetchone()
+        if not row:
+            conn.close()
+            messagebox.showerror("Not Found", "No book found with this Book ID.")
+            return
+        if row[0] <= 0:
+            conn.close()
+            messagebox.showerror("Unavailable", "No available copies of this book.")
+            return
+
+        issue_date = datetime.now().strftime("%d-%m-%Y")
+        due_date = (datetime.now() + timedelta(days=int(days))).strftime("%d-%m-%Y")
+
+        cur.execute("""INSERT INTO issued_books (student_id, book_id, issue_date, due_date, status)
+                       VALUES (?,?,?,?,'Issued')""", (sid, bid, issue_date, due_date))
+        cur.execute("UPDATE books SET available_copies = available_copies - 1 WHERE book_id=?", (bid,))
+        conn.commit()
+        conn.close()
+
+        self.issue_sid.delete(0, tk.END)
+        self.issue_bid.delete(0, tk.END)
+        self.load_books()
+        self.load_return_list()
+        self.load_report()
+        messagebox.showinfo("Success", f"Book issued successfully.\nDue date: {due_date}")
+
+    # ---------------- RETURN TAB ----------------
+    def build_return_tab(self):
+        frame = self.return_tab
+        tk.Label(frame, text="Currently Issued Books", font=("Segoe UI", 13, "bold"),
+                 bg=BG_LIGHT).pack(anchor="w", padx=15, pady=(15, 5))
+
+        tree_frame = tk.Frame(frame, bg=BG_LIGHT)
+        tree_frame.pack(fill="both", expand=True, padx=15, pady=(0, 10))
+
+        cols = ("issue_id", "sid", "title", "issue_date", "due_date")
+        heads = ("Issue ID", "Student ID", "Book Title", "Issue Date", "Due Date")
+        widths = (70, 100, 250, 100, 100)
+        self.return_tree = make_treeview(tree_frame, cols, heads, widths)
+        self.return_tree.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.return_tree.yview)
+        sb.pack(side="right", fill="y")
+        self.return_tree.configure(yscrollcommand=sb.set)
+
+        btn_frame = tk.Frame(frame, bg=BG_LIGHT)
+        btn_frame.pack(fill="x", padx=15, pady=(0, 15))
+        styled_button(btn_frame, "Mark as Returned", self.return_book, bg=SUCCESS, width=18).pack(side="left")
+        styled_button(btn_frame, "Refresh", self.load_return_list, bg="#475569", width=12).pack(side="left", padx=10)
+
+        self.load_return_list()
+
+    def load_return_list(self):
+        for row in self.return_tree.get_children():
+            self.return_tree.delete(row)
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("""SELECT ib.issue_id, ib.student_id, b.title, ib.issue_date, ib.due_date
+                       FROM issued_books ib JOIN books b ON ib.book_id = b.book_id
+                       WHERE ib.status='Issued'""")
+        for row in cur.fetchall():
+            self.return_tree.insert("", "end", values=row)
+        conn.close()
+
+    def return_book(self):
+        selected = self.return_tree.selection()
+        if not selected:
+            messagebox.showwarning("No Selection", "Please select a record to mark as returned.")
+            return
+        issue_id = self.return_tree.item(selected[0])["values"][0]
+
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("SELECT book_id FROM issued_books WHERE issue_id=?", (issue_id,))
+        book_id = cur.fetchone()[0]
+
+        return_date = datetime.now().strftime("%d-%m-%Y")
+        cur.execute("UPDATE issued_books SET status='Returned', return_date=? WHERE issue_id=?",
+                    (return_date, issue_id))
+        cur.execute("UPDATE books SET available_copies = available_copies + 1 WHERE book_id=?", (book_id,))
+        conn.commit()
+        conn.close()
+
+        self.load_return_list()
+        self.load_books()
+        self.load_report()
+        messagebox.showinfo("Success", "Book marked as returned.")
+
+    # ---------------- REPORT TAB ----------------
+    def build_report_tab(self):
+        frame = self.report_tab
+        tk.Label(frame, text="All Issue / Return Records", font=("Segoe UI", 13, "bold"),
+                 bg=BG_LIGHT).pack(anchor="w", padx=15, pady=(15, 5))
+
+        tree_frame = tk.Frame(frame, bg=BG_LIGHT)
+        tree_frame.pack(fill="both", expand=True, padx=15, pady=(0, 10))
+
+        cols = ("issue_id", "sid", "title", "issue_date", "due_date", "return_date", "status")
+        heads = ("Issue ID", "Student ID", "Book Title", "Issue Date", "Due Date", "Return Date", "Status")
+        widths = (60, 90, 220, 90, 90, 100, 80)
+        self.report_tree = make_treeview(tree_frame, cols, heads, widths)
+        self.report_tree.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.report_tree.yview)
+        sb.pack(side="right", fill="y")
+        self.report_tree.configure(yscrollcommand=sb.set)
+
+        styled_button(frame, "Refresh", self.load_report, bg="#475569", width=12).pack(anchor="w", padx=15, pady=(0, 15))
+        self.load_report()
+
+    def load_report(self):
+        for row in self.report_tree.get_children():
+            self.report_tree.delete(row)
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("""SELECT ib.issue_id, ib.student_id, b.title, ib.issue_date,
+                              ib.due_date, COALESCE(ib.return_date,'-'), ib.status
+                       FROM issued_books ib JOIN books b ON ib.book_id = b.book_id
+                       ORDER BY ib.issue_id DESC""")
+        for row in cur.fetchall():
+            self.report_tree.insert("", "end", values=row)
+        conn.close()
+
+
+# ----------------------------------------------------------------------
+#  STUDENT DASHBOARD
+# ----------------------------------------------------------------------
+class StudentDashboard(tk.Frame):
+    def __init__(self, parent, app: LibraryApp):
+        super().__init__(parent, bg=BG_LIGHT)
+        self.app = app
+        student = app.current_student
+        self.pack(fill="both", expand=True)
+
+        build_topbar(self, app, f"Welcome, {student['name']}",
+                     f"Student ID: {student['student_id']}  |  Username: {student['username']}")
+
+        # Profile card
+        profile = tk.Frame(self, bg=BG_CARD, padx=20, pady=15)
+        profile.pack(fill="x", padx=15, pady=(15, 5))
+
+        info = [
+            ("Student ID", student["student_id"]),
+            ("Roll No.", student["roll_no"]),
+            ("Date of Birth", student["dob"]),
+            ("Standard", student["standard"]),
+        ]
+        for i, (label, value) in enumerate(info):
+            block = tk.Frame(profile, bg=BG_CARD)
+            block.grid(row=0, column=i, padx=25, sticky="w")
+            tk.Label(block, text=label, font=("Segoe UI", 8), bg=BG_CARD, fg=TEXT_MUTED).pack(anchor="w")
+            tk.Label(block, text=value, font=("Segoe UI", 11, "bold"), bg=BG_CARD, fg=TEXT_LIGHT).pack(anchor="w")
+
+        notebook = ttk.Notebook(self)
+        notebook.pack(fill="both", expand=True, padx=15, pady=15)
+
+        self.books_tab = tk.Frame(notebook, bg=BG_LIGHT)
+        self.myissued_tab = tk.Frame(notebook, bg=BG_LIGHT)
+        notebook.add(self.books_tab, text="  📖 Available Books  ")
+        notebook.add(self.myissued_tab, text="  📚 My Issued Books  ")
+
+        self.build_books_tab()
+        self.build_myissued_tab()
+
+    def build_books_tab(self):
+        frame = self.books_tab
+        search_frame = tk.Frame(frame, bg=BG_LIGHT)
+        search_frame.pack(fill="x", padx=15, pady=15)
+
+        tk.Label(search_frame, text="Search by Title/Author:", font=FONT_LABEL, bg=BG_LIGHT).pack(side="left")
+        self.search_entry = styled_entry(search_frame)
+        self.search_entry.pack(side="left", padx=10, ipady=5, fill="x", expand=True)
+        styled_button(search_frame, "Search", self.load_available_books, width=10).pack(side="left", padx=5)
+        styled_button(search_frame, "Show All", lambda: self.load_available_books(clear=True),
+                      bg="#475569", width=10).pack(side="left")
+
+        tree_frame = tk.Frame(frame, bg=BG_LIGHT)
+        tree_frame.pack(fill="both", expand=True, padx=15, pady=(0, 15))
+
+        cols = ("id", "title", "author", "category", "available")
+        heads = ("ID", "Title", "Author", "Category", "Available Copies")
+        widths = (50, 250, 160, 130, 120)
+        self.books_tree = make_treeview(tree_frame, cols, heads, widths)
+        self.books_tree.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.books_tree.yview)
+        sb.pack(side="right", fill="y")
+        self.books_tree.configure(yscrollcommand=sb.set)
+
+        self.load_available_books()
+
+    def load_available_books(self, clear=False):
+        query = "" if clear else self.search_entry.get().strip()
+        for row in self.books_tree.get_children():
+            self.books_tree.delete(row)
+        conn = get_conn()
+        cur = conn.cursor()
+        if query:
+            like = f"%{query}%"
+            cur.execute("""SELECT book_id, title, author, category, available_copies
+                           FROM books WHERE title LIKE ? OR author LIKE ?""", (like, like))
+        else:
+            cur.execute("SELECT book_id, title, author, category, available_copies FROM books")
+        for row in cur.fetchall():
+            self.books_tree.insert("", "end", values=row)
+        conn.close()
+
+    def build_myissued_tab(self):
+        frame = self.myissued_tab
+        tk.Label(frame, text="Books You Have Issued", font=("Segoe UI", 13, "bold"),
+                 bg=BG_LIGHT).pack(anchor="w", padx=15, pady=(15, 5))
+
+        tree_frame = tk.Frame(frame, bg=BG_LIGHT)
+        tree_frame.pack(fill="both", expand=True, padx=15, pady=(0, 10))
+
+        cols = ("title", "issue_date", "due_date", "return_date", "status")
+        heads = ("Book Title", "Issue Date", "Due Date", "Return Date", "Status")
+        widths = (250, 100, 100, 100, 90)
+        self.myissued_tree = make_treeview(tree_frame, cols, heads, widths)
+        self.myissued_tree.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.myissued_tree.yview)
+        sb.pack(side="right", fill="y")
+        self.myissued_tree.configure(yscrollcommand=sb.set)
+
+        styled_button(frame, "Refresh", self.load_my_issued, bg="#475569", width=12).pack(anchor="w", padx=15, pady=(0, 15))
+        self.load_my_issued()
+
+    def load_my_issued(self):
+        for row in self.myissued_tree.get_children():
+            self.myissued_tree.delete(row)
+        sid = self.app.current_student["student_id"]
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("""SELECT b.title, ib.issue_date, ib.due_date, COALESCE(ib.return_date,'-'), ib.status
+                       FROM issued_books ib JOIN books b ON ib.book_id = b.book_id
+                       WHERE ib.student_id=? ORDER BY ib.issue_id DESC""", (sid,))
+        for row in cur.fetchall():
+            self.myissued_tree.insert("", "end", values=row)
+        conn.close()
+
+
+# ----------------------------------------------------------------------
+#  MAIN ENTRY POINT
+# ----------------------------------------------------------------------
+if __name__ == "__main__":
+    init_db()
+    app = LibraryApp()
+    app.mainloop()
